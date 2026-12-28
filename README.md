@@ -1,109 +1,68 @@
 # game-media-sync
 
-[![Lint](https://github.com/glebosotov/game-media-sync/actions/workflows/lint.yml/badge.svg)](https://github.com/glebosotov/game-media-sync/actions/workflows/lint.yml)
-
-Sync screenshots and clips from **Steam**, **PS5**, and **Nintendo Switch 2** to [Immich](https://immich.app/).
+Sync Steam screenshots and clips, PS5 captures, and Nintendo Switch 2 media to [Immich](https://immich.app/). Use the CLI or install the Decky plugin on Steam Deck.
 
 <img src="img/sync-media-to-immich.webp" alt="Sync media to Immich" width="600">
 
-> **⚠️ Warning**  
-> This project was made with heavy AI assiatance. Although it works for me it may require some tweaks for you. Feel free to open an issue in case of troubles, but keep in mind that you are responsible for your files.
+## Steam Deck
 
-## Setup
+1. [Download the latest Decky ZIP](https://github.com/glebosotov/game-media-sync/releases/latest/download/game-media-sync-decky.zip) and install it through Decky Loader’s Developer settings.
+2. Open **Game Media Sync**, enter your Immich server URL and an API key with asset upload permission, then choose **Save Settings**.
+3. Choose **Refresh Scan** to check the counts. Sync screenshots, clips, or both.
 
-```bash
-cp .env.example .env   # fill in values
-uv sync
+The ZIP includes the Linux x86-64 executable. Decky supplies Python. FFmpeg must be on Decky's `PATH` to convert clips. ExifTool is optional for Steam metadata. You can set its executable or directory in the plugin.
+
+## CLI
+
+Build with Go 1.24 or newer. Install FFmpeg for clip conversion and WebM/MOV metadata, and ExifTool for images and MP4 metadata.
+
+```sh
+git clone https://github.com/glebosotov/game-media-sync.git
+cd game-media-sync
+go build -o gmedia .
+./gmedia steam --scan
 ```
 
-### Nix + direnv development
+Scanning needs no Immich credentials. To try a local export first, use a fresh output folder. Existing output files may be replaced.
 
-```bash
-direnv allow
-uv sync --extra dev
+```sh
+./gmedia steam --no-upload --output ./screenshots
 ```
 
-The flake dev shell includes Python, `uv`, `ruff`, Node.js, `pnpm`, `ffmpeg`,
-`exiftool`, and ZIP tooling. The `.envrc` only runs `use flake`; it does not
-source `.env`.
+**Uploads are on by default**, even with `--output`. Copy `.env.example` to `.env` if you don’t already have one, or set these variables in your shell.
 
-Common dev tasks are wrapped by `make`:
-
-```bash
-make help
-make check
-make decky-release-check
-make ci
+```dotenv
+IMMICH_SERVER_URL=https://photos.example.com
+IMMICH_API_KEY=your-upload-key
 ```
 
-## Usage
+Use a key with asset upload permission. Run each command from the same working directory to reuse your upload history.
 
-All platforms upload to Immich by default. Add `--no-upload` to skip.
-
-```bash
-# Steam screenshots (auto-detects Steam directory)
-gmedia steam
-gmedia steam --output /path/to/output --no-upload
-
-# Steam game clips
-gmedia steam-clips
-gmedia steam-clips --output /path/to/clips
-
-# PS5
-gmedia ps5 --source /path/to/ps5 --output /path/to/output
-
-# Nintendo Switch 2
-gmedia switch --source /path/to/switch --output /path/to/output
+```sh
+./gmedia steam
+./gmedia steam-clips --output ./clips
+./gmedia ps5 --source /media/PS5 --output ./ps5
+./gmedia switch --source /media/Album --output ./switch
 ```
 
-Environment variables (`.env`):
+- `--scan` counts pending files without uploading. `--output` keeps processed copies. Add `--no-upload` to export all files without changing upload history.
+- Steam uses the most recent account in `~/.local/share/Steam` on Linux or the default Windows installation. Override with `STEAM_DIR`. Game titles come from the local cache, Steam Store, then SteamDB.
+- PS5 scans recursively for JPG, MP4 and WebM files with a `YYYYMMDDhhmmss` timestamp. Switch reads one folder per game and also supports JPEG and MOV. Undated Switch files use modification time. Choose an output outside the source folder.
+- Set `EXIFTOOL_PATH` to an executable or directory if needed. If metadata fails, Steam and Switch keep a copy without the new tags. PS5 reports a failure.
 
-| Variable | Description |
-| --- | --- |
-| `IMMICH_SERVER_URL` | Immich server URL |
-| `IMMICH_API_KEY` | Immich API key |
-| `EXIFTOOL_PATH` | Custom exiftool path (optional) |
+## Upgrading from Python
 
-## Decky Loader plugin
+The CLI is now a standalone Go executable. Replace `uv run gmedia` with `./gmedia` after building it. Keep your existing `.env` and run the binary from the same directory as your `*_tracker.json` files. Decky reuses its settings and runtime directories and ignores `.env`. The CLI and plugin keep separate histories.
 
-Build the Decky frontend:
+Confirmed uploads and duplicates are tracked by name and capture time. Rerun the same command to retry failures. Older files missing from the history can now be picked up. A tracker with only a timestamp retains its cutoff. Previous export-only entries are indistinguishable from uploads, so review your history if you used `--no-upload` with the Python version.
 
-```bash
-pnpm --dir decky install
-pnpm --dir decky run build
-```
+## Development
 
-Create a sideloadable Decky ZIP:
+`nix develop` provides the tools. Building the frontend uses Node 22 and pnpm 11.
 
-```bash
-python scripts/package_decky.py
-```
+- `make test` runs the Go and Decky bridge tests.
+- `make lint` checks Go formatting and runs vet and Staticcheck. The pinned Staticcheck version may download a newer Go toolchain.
+- `make decky-package` builds and verifies `build/decky/game-media-sync-decky.zip`.
+- `make ci` runs all checks and builds the plugin.
 
-The ZIP is written to `build/decky/game-media-sync-decky.zip`. Install it from
-Decky Loader's Developer settings. The Decky plugin stores Immich credentials in
-Decky's plugin settings directory and does not read this repo's `.env`.
-
-Publish a Decky release ZIP by pushing a version tag:
-
-```bash
-git tag v0.2.0
-git push origin v0.2.0
-```
-
-The `Decky Plugin Release` GitHub Actions workflow builds and verifies the ZIP,
-then attaches it to the GitHub Release. It can also be run manually for an
-existing tag from GitHub's workflow dispatch UI.
-
-Decky settings live at
-`/home/deck/homebrew/settings/game-media-sync/settings.json`:
-
-```json
-{
-  "server_url": "https://immich.example",
-  "api_key": "immich-api-key",
-  "exiftool_path": "/usr/bin/exiftool"
-}
-```
-
-`exiftool_path` may be either the exact executable path or a directory that
-contains `exiftool`. Leave it blank to use `exiftool` from Decky's `PATH`.
+The CLI is one Go package. `discover.go` finds captures, `media.go` prepares copies, `immich.go` streams uploads, and `sync.go` manages progress and tracking. Decky's Python bridge runs the same CLI and reads JSON lines.

@@ -26,7 +26,7 @@
           default = pkgs.mkShell {
             packages = [
               python
-              pkgs.uv
+              pkgs.go
               pkgs.ruff
               nodejs
               pkgs.pnpm
@@ -36,15 +36,7 @@
               pkgs.unzip
               pkgs.git
               pkgs.gnumake
-              pkgs.pkg-config
             ];
-
-            UV_PYTHON = "${python}/bin/python";
-
-            shellHook = ''
-              echo "game-media-sync dev shell"
-              echo "Python: $(${python}/bin/python --version)"
-            '';
           };
         });
     };

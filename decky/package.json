@@ -1,11 +1,11 @@
 {
   "name": "game-media-sync-decky",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Decky Loader plugin for syncing Steam Deck media to Immich",
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
-    "build": "rollup -c",
+    "build": "rollup -c --forceExit",
     "watch": "rollup -c -w",
     "typecheck": "tsc --noEmit"
   },

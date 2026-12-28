@@ -1,13 +1,5 @@
-# Game Media Sync Decky Plugin
+# Game Media Sync for Decky
 
-Decky Loader plugin for manually syncing Steam Deck screenshots and Steam game
-recording clips to Immich.
+See the [main README](../README.md#steam-deck) for installation and configuration.
 
-Build from the repository root:
-
-```bash
-python scripts/package_decky.py
-```
-
-The resulting ZIP is written to `build/decky/game-media-sync-decky.zip` and can
-be installed from Decky Loader's Developer settings.
+Run `make decky-package` from the repository root to build and verify `build/decky/game-media-sync-decky.zip`.

@@ -26,9 +26,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-go@v6
         with:
-          enable-cache: true
+          go-version-file: go.mod
 
       - uses: pnpm/action-setup@v4
         with:
@@ -42,9 +42,6 @@ jobs:
 
       - name: Build Decky plugin ZIP
         run: python scripts/package_decky.py
-
-      - name: Verify ZIP contents
-        run: python scripts/verify_decky_zip.py build/decky/game-media-sync-decky.zip
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

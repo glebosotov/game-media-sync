@@ -1,1 +1,0 @@
-"""Nintendo Switch platform implementation"""

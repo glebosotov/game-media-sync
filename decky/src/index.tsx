@@ -1,386 +1,181 @@
 import {
-  ButtonItem,
-  PanelSection,
-  PanelSectionRow,
-  ProgressBarWithInfo,
-  TextField,
-  staticClasses,
+  ButtonItem, PanelSection, PanelSectionRow, ProgressBarWithInfo, TextField, staticClasses,
 } from "@decky/ui";
 import { callable, definePlugin, toaster } from "@decky/api";
-import { ReactNode, useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { FaPhotoVideo } from "react-icons/fa";
 
-type Settings = {
-  serverUrl: string;
-  hasApiKey: boolean;
-  exiftoolPath: string;
+type Fields = { serverUrl: string; exiftoolPath: string };
+type Settings = Fields & { hasApiKey: boolean };
+type Bucket = { total: number; new: number };
+type Scan = {
+  screenshots: Bucket;
+  clips: Bucket;
+  dependencies: { ffmpeg: boolean; exiftool: boolean };
 };
-
-type SaveSettings = {
-  serverUrl: string;
-  exiftoolPath: string;
-  apiKey?: string;
-  clearApiKey?: boolean;
-};
-
-type ScanBucket = {
-  total: number;
-  new: number;
-  lastUploadTime: number;
-};
-
-type ScanResult = {
-  screenshots: ScanBucket;
-  clips: ScanBucket;
-  dependencies: DependencyStatus;
-};
-
-type DependencyStatus = {
-  ffmpeg: boolean;
-  exiftool: boolean;
-};
-
-type SyncSummary = {
-  kind: "screenshots" | "clips";
-  status: string;
-  total: number;
-  new: number;
-  ok: number;
-  duplicates: number;
-  failed: number;
-  message: string;
-};
-
-type SyncResult = {
-  mode: SyncMode;
-  summaries: SyncSummary[];
-  scan: ScanResult;
-};
-
-type RunState = {
+type Run = {
   running: boolean;
-  mode: string;
   phase: string;
   progress: number;
   current: number;
   total: number;
   filename: string;
-  lastResult: SyncResult | null;
+  lastResult: { summaries: { message: string }[]; scan: Scan } | null;
   lastError: string;
-  startedAt: string;
-  finishedAt: string;
 };
 
-type SyncMode = "screenshots" | "clips" | "all";
-
+const modes = { screenshots: "Sync Screenshots", clips: "Sync Clips", all: "Sync All" };
+type Mode = keyof typeof modes;
 const getSettings = callable<[], Settings>("get_settings");
-const saveSettings = callable<[payload: SaveSettings], Settings>("save_settings");
-const scanMedia = callable<[], ScanResult>("scan");
-const startSync = callable<[mode: SyncMode], RunState>("start_sync");
-const getRunState = callable<[], RunState>("get_run_state");
-const getDependencyStatus = callable<[], DependencyStatus>("get_dependency_status");
-
-const emptyRunState: RunState = {
-  running: false,
-  mode: "",
-  phase: "idle",
-  progress: 0,
-  current: 0,
-  total: 0,
-  filename: "",
-  lastResult: null,
-  lastError: "",
-  startedAt: "",
-  finishedAt: "",
-};
+const saveSettings = callable<[Fields & { apiKey?: string }], Settings>("save_settings");
+const scanMedia = callable<[], Scan>("scan");
+const startSync = callable<[Mode], Run>("start_sync");
+const getRunState = callable<[], Run>("get_run_state");
 
 function Content() {
-  const [settings, setSettings] = useState<Settings>({
-    serverUrl: "",
-    hasApiKey: false,
-    exiftoolPath: "",
-  });
+  const [settings, setSettings] = useState<Settings>();
   const [serverUrl, setServerUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [exiftoolPath, setExiftoolPath] = useState("");
-  const [scan, setScan] = useState<ScanResult | null>(null);
-  const [dependencies, setDependencies] = useState<DependencyStatus | null>(null);
-  const [runState, setRunState] = useState<RunState>(emptyRunState);
+  const [scan, setScan] = useState<Scan>();
+  const [run, setRun] = useState<Run>();
   const [busy, setBusy] = useState(false);
-  const [statusText, setStatusText] = useState("");
+  const [status, setStatus] = useState("");
 
-  const canSync = useMemo(
-    () => Boolean(settings.serverUrl && settings.hasApiKey && !runState.running),
-    [settings, runState.running],
-  );
+  const locked = busy || !!run?.running;
+  const canSync = settings?.serverUrl && settings.hasApiKey;
+  const tools = scan?.dependencies;
+  const summary = run?.lastResult?.summaries.map(s => s.message).join(" | ");
 
-  const refresh = async () => {
-    const [nextSettings, nextScan, nextDeps, nextRunState] = await Promise.all([
-      getSettings(),
-      scanMedia(),
-      getDependencyStatus(),
-      getRunState(),
-    ]);
-    setSettings(nextSettings);
-    setServerUrl(nextSettings.serverUrl);
-    setExiftoolPath(nextSettings.exiftoolPath);
-    setScan(nextScan);
-    setDependencies(nextDeps);
-    setRunState(nextRunState);
-  };
+  function showSettings(saved: Settings) {
+    setSettings(saved);
+    setServerUrl(saved.serverUrl);
+    setExiftoolPath(saved.exiftoolPath);
+    setApiKey("");
+  }
 
   useEffect(() => {
-    refresh().catch((error) => {
-      setStatusText(error?.toString?.() ?? "Failed to load plugin state");
-    });
+    const report = (error: unknown) => setStatus(String(error));
+    getSettings().then(showSettings).catch(report);
+    scanMedia().then(setScan).catch(report);
+    getRunState().then(setRun).catch(report);
   }, []);
 
   useEffect(() => {
-    if (!runState.running) {
-      return;
-    }
-    const id = window.setInterval(() => {
-      getRunState()
-        .then((nextRunState) => {
-          setRunState(nextRunState);
-          if (!nextRunState.running) {
-            scanMedia().then(setScan).catch(() => undefined);
-          }
-        })
-        .catch((error) => {
-          setStatusText(error?.toString?.() ?? "Failed to update progress");
-        });
+    if (!run?.running) return;
+    const id = window.setInterval(async () => {
+      try {
+        const next = await getRunState();
+        setRun(next);
+        if (next.lastResult) setScan(next.lastResult.scan);
+      } catch (error) {
+        setStatus(String(error));
+      }
     }, 1000);
     return () => window.clearInterval(id);
-  }, [runState.running]);
+  }, [run?.running]);
 
-  const save = async () => {
-    setBusy(true);
-    setStatusText("");
-    try {
-      const payload: SaveSettings = { serverUrl, exiftoolPath };
-      if (apiKey.trim()) {
-        payload.apiKey = apiKey.trim();
+  async function save() {
+    showSettings(await saveSettings({ serverUrl, exiftoolPath, apiKey: apiKey.trim() || undefined }));
+    setStatus("Settings saved");
+    toaster.toast({ title: "Game Media Sync", body: "Settings saved" });
+  }
+
+  function button(label: string, action: () => Promise<void>, disabled = false) {
+    async function click() {
+      setBusy(true);
+      setStatus("");
+      try {
+        await action();
+      } catch (error) {
+        setStatus(String(error));
+      } finally {
+        setBusy(false);
       }
-      const nextSettings = await saveSettings(payload);
-      setSettings(nextSettings);
-      setExiftoolPath(nextSettings.exiftoolPath);
-      setApiKey("");
-      setStatusText("Settings saved");
-      toaster.toast({ title: "Game Media Sync", body: "Settings saved" });
-    } catch (error) {
-      setStatusText(error?.toString?.() ?? "Failed to save settings");
-    } finally {
-      setBusy(false);
     }
-  };
 
-  const run = async (mode: SyncMode) => {
-    setBusy(true);
-    setStatusText("");
-    try {
-      const nextRunState = await startSync(mode);
-      setRunState(nextRunState);
-    } catch (error) {
-      setStatusText(error?.toString?.() ?? "Failed to start sync");
-    } finally {
-      setBusy(false);
-    }
-  };
+    return (
+      <PanelSectionRow key={label}>
+        <div style={{ width: "100%" }}>
+          <ButtonItem layout="below" disabled={locked || disabled} onClick={click}>
+            <span style={{ display: "block", width: "100%", minWidth: "220px", textAlign: "center" }}>
+              {label}
+            </span>
+          </ButtonItem>
+        </div>
+      </PanelSectionRow>
+    );
+  }
 
-  const refreshScan = async () => {
-    setBusy(true);
-    setStatusText("");
-    try {
-      const [nextScan, nextDeps] = await Promise.all([
-        scanMedia(),
-        getDependencyStatus(),
-      ]);
-      setScan(nextScan);
-      setDependencies(nextDeps);
-    } catch (error) {
-      setStatusText(error?.toString?.() ?? "Failed to scan media");
-    } finally {
-      setBusy(false);
-    }
-  };
+  function field(label: string, value: string, update: (value: string) => void,
+                 props: { mustBeURL?: boolean; bIsPassword?: boolean } = {}) {
+    return (
+      <PanelSectionRow>
+        <TextField {...props} label={label} value={value} disabled={locked}
+          onChange={event => update(event.currentTarget.value)} />
+      </PanelSectionRow>
+    );
+  }
 
   return (
     <>
       <PanelSection title="Immich">
-        <PanelSectionRow>
-          <TextField
-            label="Server URL"
-            value={serverUrl}
-            mustBeURL
-            disabled={busy || runState.running}
-            onChange={(event) => setServerUrl(event.currentTarget.value)}
-          />
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <TextField
-            label={settings.hasApiKey ? "API key saved" : "API key"}
-            value={apiKey}
-            bIsPassword
-            disabled={busy || runState.running}
-            onChange={(event) => setApiKey(event.currentTarget.value)}
-          />
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ActionButton disabled={busy || runState.running} onClick={save}>
-            Save Settings
-          </ActionButton>
-        </PanelSectionRow>
+        {field("Server URL", serverUrl, setServerUrl, { mustBeURL: true })}
+        {field(settings?.hasApiKey ? "API key saved" : "API key", apiKey, setApiKey, { bIsPassword: true })}
+        {button("Save Settings", save)}
       </PanelSection>
 
       <PanelSection title="Tools">
-        <PanelSectionRow>
-          <TextField
-            label="ExifTool path"
-            value={exiftoolPath}
-            disabled={busy || runState.running}
-            onChange={(event) => setExiftoolPath(event.currentTarget.value)}
-          />
-        </PanelSectionRow>
+        {field("ExifTool path", exiftoolPath, setExiftoolPath)}
         <PanelSectionRow>
           <div style={{ fontSize: "12px", lineHeight: 1.35, opacity: 0.75 }}>
-            {exiftoolPath
-              ? "Using custom ExifTool location"
-              : "Blank uses exiftool from PATH"}
+            {exiftoolPath ? "Using custom ExifTool location" : "Blank uses exiftool from PATH"}
           </div>
         </PanelSectionRow>
       </PanelSection>
 
       <PanelSection title="Steam Media">
         <PanelSectionRow>
-          <StatusRows scan={scan} dependencies={dependencies} />
+          <div style={{ display: "grid", gap: "6px", fontSize: "13px" }}>
+            <div>Screenshots: {counts(scan?.screenshots)}</div>
+            <div>Clips: {counts(scan?.clips)}</div>
+            <div>Tools: {tools ? [
+              tools.ffmpeg ? "clips ready" : "ffmpeg missing",
+              tools.exiftool ? "metadata ready" : "exiftool missing",
+            ].join(", ") : "checking"}</div>
+          </div>
         </PanelSectionRow>
-        <PanelSectionRow>
-          <ActionButton disabled={busy || runState.running} onClick={refreshScan}>
-            Refresh Scan
-          </ActionButton>
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ActionButton disabled={!canSync || busy} onClick={() => run("screenshots")}>
-            Sync Screenshots
-          </ActionButton>
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ActionButton
-            disabled={!canSync || busy || dependencies?.ffmpeg === false}
-            onClick={() => run("clips")}
-          >
-            Sync Clips
-          </ActionButton>
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ActionButton disabled={!canSync || busy} onClick={() => run("all")}>
-            Sync All
-          </ActionButton>
-        </PanelSectionRow>
+        {button("Refresh Scan", async () => setScan(await scanMedia()))}
+        {(Object.keys(modes) as Mode[]).map(mode => button(
+          modes[mode],
+          async () => setRun(await startSync(mode)),
+          !canSync || (mode === "clips" && tools?.ffmpeg === false),
+        ))}
       </PanelSection>
 
       <PanelSection title="Status">
-        {runState.running && (
+        {run?.running && (
           <PanelSectionRow>
-            <ProgressBarWithInfo
-              nProgress={Math.max(0, Math.min(1, runState.progress || 0))}
-              sOperationText={progressText(runState)}
-            />
+            <ProgressBarWithInfo nProgress={run.progress} sOperationText={progressText(run)} />
           </PanelSectionRow>
         )}
         <PanelSectionRow>
-          <ResultText runState={runState} statusText={statusText} />
+          <div style={{ fontSize: "13px", lineHeight: 1.35, overflowWrap: "anywhere" }}>
+            {run?.lastError || status || summary || "Idle"}
+          </div>
         </PanelSectionRow>
       </PanelSection>
     </>
   );
 }
 
-function ActionButton({
-  children,
-  disabled,
-  onClick,
-}: {
-  children: ReactNode;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <div style={{ width: "100%" }}>
-      <ButtonItem layout="below" disabled={disabled} onClick={onClick}>
-        <span
-          style={{
-            display: "block",
-            width: "100%",
-            minWidth: "220px",
-            textAlign: "center",
-          }}
-        >
-          {children}
-        </span>
-      </ButtonItem>
-    </div>
-  );
+function counts(bucket?: Bucket) {
+  return bucket ? `${bucket.new} new / ${bucket.total} total` : "scanning";
 }
 
-function StatusRows({
-  scan,
-  dependencies,
-}: {
-  scan: ScanResult | null;
-  dependencies: DependencyStatus | null;
-}) {
-  return (
-    <div style={{ display: "grid", gap: "6px", fontSize: "13px" }}>
-      <div>{bucketText("Screenshots", scan?.screenshots)}</div>
-      <div>{bucketText("Clips", scan?.clips)}</div>
-      <div>{dependencyText(dependencies)}</div>
-    </div>
-  );
-}
-
-function ResultText({
-  runState,
-  statusText,
-}: {
-  runState: RunState;
-  statusText: string;
-}) {
-  const summaries = runState.lastResult?.summaries ?? [];
-  const text = runState.lastError
-    ? runState.lastError
-    : statusText || summaries.map((summary) => summary.message).join(" | ") || "Idle";
-
-  return (
-    <div style={{ fontSize: "13px", lineHeight: 1.35, overflowWrap: "anywhere" }}>
-      {text}
-    </div>
-  );
-}
-
-function bucketText(label: string, bucket?: ScanBucket) {
-  if (!bucket) {
-    return `${label}: scanning`;
-  }
-  return `${label}: ${bucket.new} new / ${bucket.total} total`;
-}
-
-function dependencyText(dependencies: DependencyStatus | null) {
-  if (!dependencies) {
-    return "Tools: checking";
-  }
-  const clipStatus = dependencies.ffmpeg ? "clips ready" : "ffmpeg missing";
-  const metadataStatus = dependencies.exiftool ? "metadata ready" : "exiftool missing";
-  return `Tools: ${clipStatus}, ${metadataStatus}`;
-}
-
-function progressText(runState: RunState) {
-  const file = runState.filename ? ` - ${runState.filename}` : "";
-  if (!runState.total) {
-    return `${runState.phase}${file}`;
-  }
-  return `${runState.phase} ${runState.current}/${runState.total}${file}`;
+function progressText({ phase, total, current, filename }: Run) {
+  const count = total ? ` ${current}/${total}` : "";
+  return phase + count + (filename ? ` - ${filename}` : "");
 }
 
 export default definePlugin(() => ({

@@ -1,21 +1,26 @@
-name: Lint
-
-on:
-  push:
-    branches: [master]
-  pull_request:
-    branches: [master]
+name: Checks
+on: [push, pull_request]
 
 jobs:
-  ruff:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: astral-sh/ruff-action@v3
         with:
-          args: check
-
-      - uses: astral-sh/ruff-action@v3
+          args: --version
+      - uses: pnpm/action-setup@v4
         with:
-          args: format --check
+          version: 11.5.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: decky/pnpm-lock.yaml
+      - run: make ci

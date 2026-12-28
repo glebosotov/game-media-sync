@@ -20,19 +20,19 @@ def settings():
 
 
 def run_state(mode=""):
-    return dict(
-        running=bool(mode),
-        phase="starting" if mode else "idle",
-        progress=0,
-        current=0,
-        total=0,
-        filename="",
-        lastError="",
-        lastResult=None,
-        startedAt=datetime.now().isoformat() if mode else "",
-        finishedAt="",
-        mode=mode,
-    )
+    return {
+        "running": bool(mode),
+        "phase": "starting" if mode else "idle",
+        "progress": 0,
+        "current": 0,
+        "total": 0,
+        "filename": "",
+        "lastError": "",
+        "lastResult": None,
+        "startedAt": datetime.now().isoformat() if mode else "",
+        "finishedAt": "",
+        "mode": mode,
+    }
 
 
 class Plugin:
@@ -52,11 +52,11 @@ class Plugin:
 
     async def get_settings(self):
         cfg = settings()
-        return dict(
-            serverUrl=cfg.get("server_url", ""),
-            hasApiKey=bool(cfg.get("api_key")),
-            exiftoolPath=cfg.get("exiftool_path", ""),
-        )
+        return {
+            "serverUrl": cfg.get("server_url", ""),
+            "hasApiKey": bool(cfg.get("api_key")),
+            "exiftoolPath": cfg.get("exiftool_path", ""),
+        }
 
     async def save_settings(self, payload):
         cfg = settings()
@@ -142,11 +142,11 @@ class Plugin:
                 for k, cmd in COMMANDS.items()
                 if mode in ("all", k)
             ]
-            result = dict(mode=mode, summaries=summaries, scan=await self.scan())
+            result = {"mode": mode, "summaries": summaries, "scan": await self.scan()}
             self.state.update(
                 phase="complete", progress=1, filename="", lastResult=result
             )
-        except Exception as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             self.state.update(phase="error", lastError=str(exc))
         finally:
             self.state.update(running=False, finishedAt=datetime.now().isoformat())

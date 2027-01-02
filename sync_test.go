@@ -138,3 +138,62 @@ func TestPS5Folders(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+func TestFirstSync(t *testing.T) {
+	for policy, want := range map[string]int{"all": 2, "new": 0} {
+		t.Run(policy, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			write(t, "in/Game/a20260101010101.jpg", "first")
+			write(t, "in/Game/b20260101010101.jpg", "second")
+			o := options{kind: "switch", source: "in", initial: policy}
+			if s, err := o.sync(); err != nil || s.OK != 0 || s.Status != "initialized" {
+				t.Fatal(s, err)
+			}
+			if _, err := o.sync(); err == nil {
+				t.Fatal("replaced existing history")
+			}
+			o.initial = ""
+			o.scan = true
+			if s, err := o.sync(); err != nil || s.New != want {
+				t.Fatal(s, err)
+			}
+			write(t, "in/Game/c20250101010101.jpg", "backfill")
+			if s, err := o.sync(); err != nil || s.New != want+1 {
+				t.Fatal(s, err)
+			}
+			o.recheck = true
+			if s, err := o.sync(); err != nil || s.New != 3 {
+				t.Fatal(s, err)
+			}
+		})
+	}
+}
+
+func TestSharedHistory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("PATH", "")
+	write(t, "in/Game/a20260101010101.jpg", "first")
+	c := (&albumFixture{}).client(t)
+	o := options{kind: "switch", source: "in", scan: true}
+	file := media{name: "Game/a20260101010101.jpg", created: time.Date(2026, 1, 1, 1, 1, 1, 0, time.Local)}
+	if err := saveJSON("switch_tracker.json", tracker{Items: []record{file.record("switch")}}); err != nil {
+		t.Fatal(err)
+	}
+	o.server = c
+	if s, err := o.sync(); err != nil || s.New != 0 || !s.Initialized {
+		t.Fatal(s, err)
+	}
+	write(t, "in/Game/b20260101010101.jpg", "second")
+	file.name = "Game/b20260101010101.jpg"
+	if err := saveJSON(c.prefix+"switch_tracker.json", tracker{Items: []record{file.record("switch")}}); err != nil {
+		t.Fatal(err)
+	}
+	o.server = immich{}
+	if s, err := o.sync(); err != nil || s.New != 0 || s.Total != 2 {
+		t.Fatal(s, err)
+	}
+	write(t, "in/Game/c20250101010101.jpg", "third")
+	if s, err := o.sync(); err != nil || s.New != 1 {
+		t.Fatal(s, err)
+	}
+}

@@ -16,7 +16,7 @@ import (
 
 type immich struct{ url, key string }
 
-func (c immich) upload(path string, created time.Time) (string, error) {
+func (c immich) upload(path string, m media) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -30,7 +30,7 @@ func (c immich) upload(path string, created time.Time) (string, error) {
 	// Buffer just the multipart framing. Stream the file with a known Content-Length.
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-	stamp := created.UTC().Format(time.RFC3339Nano)
+	stamp := m.created.UTC().Format(time.RFC3339Nano)
 	writer.WriteField("fileCreatedAt", stamp)
 	writer.WriteField("fileModifiedAt", stamp)
 	writer.WriteField("filename", filepath.Base(path))

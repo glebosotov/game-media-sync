@@ -23,4 +23,5 @@ jobs:
           node-version: "22"
           cache: pnpm
           cache-dependency-path: decky/pnpm-lock.yaml
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libimage-exiftool-perl
       - run: make ci

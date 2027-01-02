@@ -17,8 +17,8 @@ import (
 )
 
 type media struct {
-	path, name, game, app string
-	created               time.Time
+	path, name, game, app, platform string
+	created                         time.Time
 }
 
 func object(v any) map[string]any { m, _ := v.(map[string]any); return m }
@@ -46,7 +46,10 @@ func steamUser() (string, error) {
 			return "", err
 		}
 		root = filepath.Join(home, ".local/share/Steam")
-		if runtime.GOOS == "windows" {
+		switch runtime.GOOS {
+		case "darwin":
+			root = filepath.Join(home, "Library/Application Support/Steam")
+		case "windows":
 			root = "C:/Program Files (x86)/Steam"
 		}
 	}

@@ -14,3 +14,5 @@ dist/
 steam_app_cache.json
 *_tracker.json
 *.egg-info/
+ente_*.pending
+.ente-link

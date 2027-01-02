@@ -5,13 +5,14 @@ import { callable, definePlugin, toaster } from "@decky/api";
 import { useEffect, useState } from "react";
 import { FaPhotoVideo } from "react-icons/fa";
 
-type Fields = { serverUrl: string; exiftoolPath: string };
-type Settings = Fields & { hasApiKey: boolean };
-type Bucket = { total: number; new: number };
+type Provider = "immich" | "ente";
+type Fields = { provider: Provider; serverUrl: string; exiftoolPath: string; enteApi: string; enteStorage: string; enteTags: string };
+type Settings = Fields & { hasApiKey: boolean; hasEnteLink: boolean };
+type Bucket = { total: number; new: number; initialized: boolean };
 type Scan = {
   screenshots: Bucket;
   clips: Bucket;
-  dependencies: { ffmpeg: boolean; exiftool: boolean };
+  dependencies: { ffmpeg: boolean; ffprobe: boolean; exiftool: boolean };
 };
 type Run = {
   running: boolean;
@@ -27,28 +28,46 @@ type Run = {
 const modes = { screenshots: "Sync Screenshots", clips: "Sync Clips", all: "Sync All" };
 type Mode = keyof typeof modes;
 const getSettings = callable<[], Settings>("get_settings");
-const saveSettings = callable<[Fields & { apiKey?: string }], Settings>("save_settings");
+const saveSettings = callable<[Fields & { apiKey?: string; enteLink?: string; clearEnteLink?: boolean }], Settings>("save_settings");
 const scanMedia = callable<[], Scan>("scan");
-const startSync = callable<[Mode], Run>("start_sync");
+const initialize = callable<["all" | "new"], Scan>("initialize_history");
+const startSync = callable<[Mode, boolean], Run>("start_sync");
 const getRunState = callable<[], Run>("get_run_state");
 
 function Content() {
   const [settings, setSettings] = useState<Settings>();
+  const [provider, setProvider] = useState<Provider>("immich");
+  const [enteApi, setEnteApi] = useState("");
+  const [enteStorage, setEnteStorage] = useState("");
+  const [enteTags, setEnteTags] = useState("");
+  const [enteLink, setEnteLink] = useState("");
   const [serverUrl, setServerUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [exiftoolPath, setExiftoolPath] = useState("");
   const [scan, setScan] = useState<Scan>();
   const [run, setRun] = useState<Run>();
+  const [connection, setConnection] = useState(false);
+  const [options, setOptions] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
 
   const locked = busy || !!run?.running;
-  const canSync = settings?.serverUrl && settings.hasApiKey;
+  const ente = provider === "ente";
+  const canSync = settings?.provider === provider && (ente
+    ? settings.hasEnteLink && enteApi === settings.enteApi && enteStorage === settings.enteStorage && enteTags === settings.enteTags && !enteLink
+    : settings.serverUrl && settings.hasApiKey && settings.serverUrl === serverUrl && !apiKey);
   const tools = scan?.dependencies;
   const summary = run?.lastResult?.summaries.map(s => s.message).join(" | ");
 
   function showSettings(saved: Settings) {
     setSettings(saved);
+    setConnection(saved.provider === "ente" ? !saved.hasEnteLink : !saved.hasApiKey);
+    setProvider(saved.provider);
+    setEnteApi(saved.enteApi);
+    setEnteStorage(saved.enteStorage);
+    setEnteTags(saved.enteTags);
+    setEnteLink("");
     setServerUrl(saved.serverUrl);
     setExiftoolPath(saved.exiftoolPath);
     setApiKey("");
@@ -75,8 +94,17 @@ function Content() {
     return () => window.clearInterval(id);
   }, [run?.running]);
 
-  async function save() {
-    showSettings(await saveSettings({ serverUrl, exiftoolPath, apiKey: apiKey.trim() || undefined }));
+  async function save(clearEnteLink = false) {
+    const saved = await saveSettings({
+      provider, serverUrl: ente ? settings?.serverUrl ?? "" : serverUrl, exiftoolPath, enteApi, enteStorage, enteTags,
+      apiKey: ente ? undefined : apiKey.trim() || undefined,
+      enteLink: ente && !clearEnteLink ? enteLink.trim() || undefined : undefined, clearEnteLink,
+    });
+    showSettings(saved);
+    setRun(undefined);
+    setScan(undefined);
+    setScan(await scanMedia());
+    setAdvanced(false);
     setStatus("Settings saved");
     toaster.toast({ title: "Game Media Sync", body: "Settings saved" });
   }
@@ -107,6 +135,14 @@ function Content() {
     );
   }
 
+  function unavailable(mode: Mode) {
+    if (!canSync || !scan) return true;
+    const videos = mode !== "screenshots" && (mode === "clips" || scan.clips.new > 0);
+    if ((mode !== "clips" && !scan.screenshots.initialized) ||
+        (mode !== "screenshots" && !scan.clips.initialized)) return true;
+    return ((ente || videos) && !scan.dependencies.ffmpeg) || (ente && videos && !scan.dependencies.ffprobe);
+  }
+
   function field(label: string, value: string, update: (value: string) => void,
                  props: { mustBeURL?: boolean; bIsPassword?: boolean } = {}) {
     return (
@@ -119,38 +155,24 @@ function Content() {
 
   return (
     <>
-      <PanelSection title="Immich">
-        {field("Server URL", serverUrl, setServerUrl, { mustBeURL: true })}
-        {field(settings?.hasApiKey ? "API key saved" : "API key", apiKey, setApiKey, { bIsPassword: true })}
-        {button("Save Settings", save)}
-      </PanelSection>
-
-      <PanelSection title="Tools">
-        {field("ExifTool path", exiftoolPath, setExiftoolPath)}
-        <PanelSectionRow>
-          <div style={{ fontSize: "12px", lineHeight: 1.35, opacity: 0.75 }}>
-            {exiftoolPath ? "Using custom ExifTool location" : "Blank uses exiftool from PATH"}
-          </div>
-        </PanelSectionRow>
-      </PanelSection>
-
-      <PanelSection title="Steam Media">
+      <PanelSection title={ente ? "Ente Collect" : "Immich"}>
         <PanelSectionRow>
           <div style={{ display: "grid", gap: "6px", fontSize: "13px" }}>
-            <div>Screenshots: {counts(scan?.screenshots)}</div>
-            <div>Clips: {counts(scan?.clips)}</div>
-            <div>Tools: {tools ? [
-              tools.ffmpeg ? "clips ready" : "ffmpeg missing",
-              tools.exiftool ? "metadata ready" : "exiftool missing",
-            ].join(", ") : "checking"}</div>
+            <div>Screenshots · {counts(scan?.screenshots)}</div>
+            <div>Clips · {counts(scan?.clips)}</div>
+            {tools && !tools.ffmpeg && <div>FFmpeg missing</div>}
+            {tools && ente && !tools.ffprobe && <div>Videos require ffprobe</div>}
+            {!canSync && <div>Save connection settings to sync.</div>}
           </div>
         </PanelSectionRow>
+        {scan && (!scan.screenshots.initialized || !scan.clips.initialized) ? <>
+          <PanelSectionRow>
+            <div style={{ fontSize: "12px" }}>First sync · Choose once for screenshots and clips. Existing history is kept. Nothing uploads yet.</div>
+          </PanelSectionRow>
+          {button("Include existing media", async () => setScan(await initialize("all")))}
+          {button("Only new media", async () => setScan(await initialize("new")))}
+        </> : button("Sync All", async () => setRun(await startSync("all", false)), unavailable("all"))}
         {button("Refresh Scan", async () => setScan(await scanMedia()))}
-        {(Object.keys(modes) as Mode[]).map(mode => button(
-          modes[mode],
-          async () => setRun(await startSync(mode)),
-          !canSync || (mode === "clips" && tools?.ffmpeg === false),
-        ))}
       </PanelSection>
 
       <PanelSection title="Status">
@@ -164,6 +186,44 @@ function Content() {
             {run?.lastError || status || summary || "Idle"}
           </div>
         </PanelSectionRow>
+      </PanelSection>
+      <PanelSection>
+        {button(options ? "▾ Sync options" : "▸ Sync options", async () => setOptions(!options))}
+        {options && <>
+          {(["screenshots", "clips"] as const).map(mode => button(modes[mode],
+            async () => setRun(await startSync(mode, false)), unavailable(mode)))}
+        </>}
+        {button(connection ? "▾ Connection" : "▸ Connection", async () => setConnection(!connection))}
+        {connection && <>
+          {button(ente ? "Switch to Immich" : "Switch to Ente", async () => {
+            setProvider(ente ? "immich" : "ente");
+            setEnteLink("");
+            setApiKey("");
+          }, !settings)}
+          {ente ? <>
+            {field(settings?.hasEnteLink ? "Collect link saved" : "Collect link", enteLink, setEnteLink, { bIsPassword: true })}
+            {field("Self-hosted API URL (optional)", enteApi, setEnteApi, { mustBeURL: true })}
+            <PanelSectionRow>
+              <div style={{ fontSize: "12px" }}>The link allows reading and adding files. For self-hosting set storage origins under Advanced.</div>
+            </PanelSectionRow>
+            {settings?.hasEnteLink && button("Forget local link", () => save(true))}
+          </> : <>
+            {field("Server URL", serverUrl, setServerUrl, { mustBeURL: true })}
+            {field(settings?.hasApiKey ? "API key saved" : "API key", apiKey, setApiKey, { bIsPassword: true })}
+          </>}
+        </>}
+        {button(advanced ? "▾ Advanced" : "▸ Advanced", async () => setAdvanced(!advanced))}
+        {advanced && <>
+          {ente && field("Storage origins (comma-separated)", enteStorage, setEnteStorage)}
+          {ente && field("Caption tags · #{platform}", enteTags, setEnteTags)}
+          {field("ExifTool path", exiftoolPath, setExiftoolPath)}
+          <PanelSectionRow>
+            <div style={{ fontSize: "12px" }}>{tools?.exiftool ? "ExifTool ready" : "ExifTool unavailable"} · Recheck includes previously skipped files.</div>
+          </PanelSectionRow>
+          {button("Recheck and upload all", async () => setRun(await startSync("all", true)),
+            unavailable("all") || (!!scan?.clips.total && (!tools?.ffmpeg || (ente && !tools?.ffprobe))))}
+        </>}
+        {(connection || advanced) && button("Save Settings", () => save(), !settings)}
       </PanelSection>
     </>
   );

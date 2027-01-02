@@ -4,8 +4,8 @@
   "flags": [],
   "api_version": 1,
   "publish": {
-    "tags": ["media", "immich", "steam"],
-    "description": "Sync Steam Deck screenshots and game clips to Immich.",
+    "tags": ["media", "immich", "ente", "steam"],
+    "description": "Sync Steam Deck screenshots and game clips to Immich or Ente Collect.",
     "image": "https://raw.githubusercontent.com/glebosotov/game-media-sync/master/img/sync-media-to-immich.webp"
   }
 }

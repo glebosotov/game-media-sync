@@ -1,38 +1,27 @@
 package main
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
-	"time"
 )
+
+type uploader interface {
+	upload(string, media) (string, error)
+}
 
 type options struct {
 	kind, source, output string
 	export, scan, json   bool
-	server               immich
+	server               uploader
+	progress             func(int, int)
+	onError              func(error)
+	initial              string
+	recheck              bool
+	platform, title      string
 	games                gameNames
-}
-
-type record struct {
-	Filename string `json:"filename,omitempty"`
-	Clip     string `json:"clip_name,omitempty"`
-	Game     string `json:"game,omitempty"`
-	App      uint64 `json:"game_id,omitempty"`
-	Path     string `json:"path,omitempty"`
-	Created  int64  `json:"creation_time"`
-	Uploaded string `json:"upload_time"`
-}
-
-type tracker struct {
-	Last   int64    `json:"last_upload_time"`
-	Items  []record `json:"uploaded_items"`
-	Legacy int64    `json:"legacy_cutoff,omitempty"`
 }
 
 func saveJSON(path string, data any) error {
@@ -47,54 +36,9 @@ func saveJSON(path string, data any) error {
 	return os.Rename(f.Name(), path)
 }
 
-func (m media) record(kind string) record {
-	r := record{Filename: m.name, Created: m.created.Unix(), Uploaded: time.Now().Format(time.RFC3339)}
-	switch kind {
-	case "clips":
-		r.Clip, r.Filename = m.name, ""
-		r.App, _ = strconv.ParseUint(m.app, 10, 64)
-	case "switch", "ps5":
-		r.Game = m.game
-		r.Path = m.name
-		r.Filename = filepath.Base(m.name)
-	}
-	return r
-}
-
-func (t *tracker) pending(items []media) []media {
-	// Old trackers sometimes contain only a timestamp. Otherwise use exact
-	// identities so backfilled files and failed siblings remain eligible.
-	if len(t.Items) == 0 {
-		t.Legacy = t.Last
-	}
-	type key struct {
-		name  string
-		stamp int64
-	}
-	done := map[key]bool{}
-	legacyPS5 := map[key]bool{}
-	for _, r := range t.Items {
-		name := cmp.Or(r.Path, r.Clip, filepath.Join(r.Game, r.Filename))
-		if r.Path == "" && r.Game == "" && r.Clip == "" {
-			legacyPS5[key{r.Filename, r.Created}] = true
-		}
-		done[key{name, r.Created}] = true
-	}
-	pending := slices.DeleteFunc(items, func(m media) bool {
-		stamp := m.created.Unix()
-		if stamp <= t.Legacy || done[key{m.name, stamp}] {
-			return true
-		}
-		// Older PS5 trackers stored the basename without the source folder.
-		return m.app == "" && m.game == "" && legacyPS5[key{filepath.Base(m.name), stamp}]
-	})
-	slices.SortFunc(pending, func(a, b media) int {
-		return cmp.Or(a.created.Compare(b.created), cmp.Compare(a.name, b.name))
-	})
-	return pending
-}
-
 type summary struct {
+	Initialized bool `json:"initialized"`
+
 	Kind       string `json:"kind"`
 	Total      int    `json:"total"`
 	New        int    `json:"new"`
@@ -119,21 +63,31 @@ func (o options) sync() (summary, error) {
 	if err != nil {
 		return s, err
 	}
-	path := o.kind + "_tracker.json"
-	if o.kind == "screenshots" {
-		path = "upload_tracker.json"
-	}
+	path := historyPath(o.kind)
 	var t tracker
 	if !o.export {
-		data, err := os.ReadFile(path)
-		if err == nil {
-			err = json.Unmarshal(data, &t)
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return s, fmt.Errorf("%s: %w", path, err)
+		t, s.Initialized, err = loadHistory(path)
+		if err != nil {
+			return s, err
 		}
 	}
-	pending := t.pending(items)
+	if o.initial != "" {
+		if s.Initialized {
+			return s, errors.New("this source already has a sync history")
+		}
+		if err = t.initialize(o.kind, o.initial, items); err != nil {
+			return s, err
+		}
+		s.Total = len(items)
+		s.Initialized = true
+		s.Message = fmt.Sprintf("%s: initialized with %d records, nothing uploaded", o.kind, len(t.Items))
+		s.Status = "initialized"
+		return s, saveJSON(path, t)
+	}
+	pending := items
+	if !o.recheck {
+		pending = t.pending(items)
+	}
 	s.Total, s.New, s.Last = len(items), len(pending), t.Last
 	if o.scan {
 		return s, nil
@@ -154,7 +108,9 @@ func (o options) sync() (summary, error) {
 		o.games = loadNames()
 	}
 	for i, m := range pending {
-		if o.json {
+		if o.progress != nil {
+			o.progress(i+1, s.New)
+		} else if o.json {
 			json.NewEncoder(os.Stdout).Encode(map[string]any{
 				"phase": o.kind, "current": i + 1, "total": s.New,
 				"filename": m.name, "progress": float64(i) / float64(s.New),
@@ -165,10 +121,14 @@ func (o options) sync() (summary, error) {
 		status, err := m.process(o)
 		if err != nil {
 			s.Failed++
-			fmt.Fprintln(os.Stderr, m.name, err)
+			if o.onError != nil {
+				o.onError(err)
+			} else {
+				fmt.Fprintln(os.Stderr, m.name, err)
+			}
 			continue
 		}
-		if !o.json {
+		if !o.json && o.progress == nil {
 			fmt.Println(status)
 		}
 		if status == "duplicate" {
@@ -177,7 +137,7 @@ func (o options) sync() (summary, error) {
 			s.OK++
 		}
 		if !o.export {
-			t.Items = append(t.Items, m.record(o.kind))
+			t.remember(m.record(o.kind), o.recheck)
 			t.Last = max(t.Last, m.created.Unix())
 		}
 	}

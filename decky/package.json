@@ -1,7 +1,7 @@
 {
   "name": "game-media-sync-decky",
   "version": "0.3.0",
-  "description": "Decky Loader plugin for syncing Steam Deck media to Immich",
+  "description": "Decky Loader plugin for syncing Steam Deck media to Immich or Ente Collect",
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
